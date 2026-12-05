@@ -25,4 +25,4 @@ jobs:
 
   validate:
     needs: pins
-    uses: staticwire/aurtomator/.github/workflows/validate.yml@ed47f277e3d3b1e288307d0ed15fe8c56a8e6b45 # v0.19.0
+    uses: staticwire/aurtomator/.github/workflows/validate.yml@7f52341f034b83a4b1799f9fd25d5b4dbdd674d1 # v0.20.0
