@@ -38,6 +38,8 @@ This repository is for AUR packages. Each package has its config in `packages/`,
 6. Commit and push. The schedule starts a run a few times a day, and Actions > Check AUR Package Updates > Run workflow starts one at once.
 
 `Check AUR Package Updates` replaces this text with the badges after the setup. The full guide is the [Setup](https://aurtomator.dev/setup/#after-creating-the-repository) page of aurtomator. Report problems of aurtomator in [its issues](https://github.com/staticwire/aurtomator/issues) and vulnerabilities [privately](https://github.com/staticwire/aurtomator/security/advisories/new), not in this repository.
+
+`aurtomator.sh` comes from aurtomator under the BSD-3-Clause license, which its head names. The other files of your repository are yours, under the license you choose.
 <!-- BADGES:END -->
 
 ## Packages
