@@ -7,9 +7,10 @@ This repository is for AUR packages. Each package has its config in `packages/`,
 
 1. In Settings > General > Features, turn on Issues. Runs report failures and update alerts as issues.
 2. In the Actions tab, check that `Check AUR Package Updates` and `Validate packages` are enabled.
-3. Clone your repository:
+3. The scripts run on Arch Linux and Arch-based systems. Install their packages, see [Prerequisites](https://aurtomator.dev/setup/#prerequisites), and clone your repository:
 
    ```bash
+   sudo pacman -S --needed git openssh go-yq curl pacman-contrib
    git clone https://github.com/<you>/<repository>
    cd <repository>
    ```
