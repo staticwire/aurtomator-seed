@@ -28,6 +28,7 @@ jobs:
     needs: pins
     uses: staticwire/aurtomator/.github/workflows/check-updates.yml@72de448695b086cd254732d6adfbfa1272cde2cc # v0.21.0
     permissions:
+      actions: read
       contents: write
       issues: write
     secrets:
