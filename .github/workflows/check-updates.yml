@@ -26,7 +26,7 @@ jobs:
 
   check-updates:
     needs: pins
-    uses: staticwire/aurtomator/.github/workflows/check-updates.yml@75ccfa96c16a21266b9e8337febd91d1bcef58a8 # v0.23.0
+    uses: staticwire/aurtomator/.github/workflows/check-updates.yml@24492a0c6138d76f9915d4c9f5f00c6157448453 # v0.24.0
     permissions:
       actions: read
       contents: write
@@ -46,7 +46,7 @@ jobs:
   notify:
     needs: check-updates
     if: ${{ always() && needs.check-updates.result != 'success' }}
-    uses: staticwire/aurtomator/.github/workflows/notify-failure.yml@75ccfa96c16a21266b9e8337febd91d1bcef58a8 # v0.23.0
+    uses: staticwire/aurtomator/.github/workflows/notify-failure.yml@24492a0c6138d76f9915d4c9f5f00c6157448453 # v0.24.0
     permissions:
       actions: read
       issues: write
