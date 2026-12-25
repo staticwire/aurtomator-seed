@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-release=0.24.0 # x-release-please-version
+release=0.25.0 # x-release-please-version
 #
 # Runs a script of aurtomator for this repository, at the commit that
 # .github/workflows/check-updates.yml pins:
@@ -99,11 +99,35 @@ check_tags() {
     exit 1
   fi
 }
-# git for the copy of aurtomator, without the variables that hooks of the user repository set
+# git with a limit of 60 seconds, after which it exits with 124. timeout --foreground ends git alone and leaves
+# git-remote-https, so git gets a process group of its own, which Ctrl+C misses, and the traps pass signals on
+timed_git() (
+  local pid=''
+  # shellcheck disable=SC2329 # the traps call it
+  pass_on() {
+    trap - "$1"
+    { kill "$pid" && wait "$pid"; } 2>/dev/null || true
+    kill -s "$1" "$BASHPID"
+  }
+  trap 'pass_on INT' INT
+  trap 'pass_on TERM' TERM
+  trap 'pass_on HUP' HUP
+  timeout 60 git "$@" &
+  pid=$!
+  wait "$pid"
+)
+# git for the copy of aurtomator, without the variables that hooks of the user repository set;
+# with --timed as $1 it is timed_git
 cache_git() (
-  # shellcheck disable=SC2046
-  unset $(git rev-parse --local-env-vars)
-  git "$@"
+  local text names run=git
+  if [[ "$1" == --timed ]]; then
+    run=timed_git
+    shift
+  fi
+  text=$(git rev-parse --local-env-vars) || exit 1
+  mapfile -t names <<<"$text"
+  unset "${names[@]}"
+  "$run" "$@"
 )
 # The repository of aurtomator, which every pin of the calling workflows names; a
 # fork writes its own here, and each run copies this file of the pinned commit
@@ -190,10 +214,24 @@ if ! names_repo "$pin_repo"; then
   exit 1
 fi
 
-# Print the commit of the tag $1 of the repository; an annotated tag names its
-# commit on the line of <tag>^{}
+# Set remote and https_options, with which git reads the repository. An insteadOf of the user to ssh, where a
+# public read needs a login, is passed over, and one to an http, https or file address, such as a mirror, stays
+https_remote() {
+  local url
+  remote="https://github.com/$repo" https_options=()
+  url=$(git ls-remote --get-url "$remote" 2>/dev/null) || return 0
+  [[ ! "$url" =~ ^((https?|file)://|/) ]] || return 0
+  # The user has no insteadOf for this name
+  https_options=(-c "url.$remote.insteadOf=aurtomator-https:")
+  remote=aurtomator-https:
+}
+
+# Print the commit of the tag $1 of the repository; an annotated tag names its commit on the
+# line of <tag>^{}. HTTP 401 opens no login window, and credential helpers answer it for a private fork
 tag_commit() {
-  git ls-remote --tags "https://github.com/$repo" |
+  local remote https_options
+  https_remote
+  GIT_TERMINAL_PROMPT=0 GIT_ASKPASS='' timed_git "${https_options[@]}" ls-remote --tags "$remote" |
     awk -v ref="refs/tags/$1" '$2 == ref || $2 == ref "^{}" { sha = $1 } END { print sha }'
 }
 
@@ -238,9 +276,11 @@ check_published() {
 # since key holders of the App can tag any commit; without $3=api the check warns when gh cannot run
 attested=" "
 check_attested() {
-  local archive="aurtomator-${1#v}.tar.gz" dir out version
+  local archive="aurtomator-${1#v}.tar.gz" dir out version rc=0
+  # GH_HOST of the user can name another default host for gh
+  local -x GH_HOST=github.com
   [[ "$attested" != *" $1 "* ]] || return 0
-  if ! command -v gh >/dev/null || ! gh auth token --hostname github.com >/dev/null 2>&1; then
+  if ! command -v gh >/dev/null || ! gh auth token >/dev/null 2>&1; then
     if [[ "${3:-}" != api ]]; then
       echo "Warning: the attestation of the release $1 of $repo stays unchecked without the GitHub CLI 'gh' and a login or GITHUB_TOKEN" >&2
       return 0
@@ -250,14 +290,21 @@ check_attested() {
   fi
   dir=$(mktemp -d)
   trap 'rm -rf -- "$dir"' EXIT
-  if ! out=$(gh release download "$1" -R "$repo" -p "$archive" -p "$archive.sigstore.json" -D "$dir" 2>&1); then
+  # gh sets no time limit on an answer of GitHub
+  out=$(timeout --foreground 60 gh release download "$1" -R "$repo" -p "$archive" -p "$archive.sigstore.json" -D "$dir" 2>&1) || rc=$?
+  if ((rc != 0)); then
+    ((rc != 124)) || out="No answer within 60 seconds"
     echo "Could not download $archive and its Sigstore bundle from the release $1 of $repo:" >&2
     printf '  %s\n' "${out//$'\n'/$'\n  '}" >&2
     exit 1
   fi
-  if ! out=$(gh attestation verify "$dir/$archive" --bundle "$dir/$archive.sigstore.json" -R "$repo" \
+  out=$(timeout --foreground 60 gh attestation verify "$dir/$archive" --bundle "$dir/$archive.sigstore.json" -R "$repo" \
     --signer-workflow "$repo/.github/workflows/release-please.yml" --source-ref refs/heads/main \
-    --source-digest "$2" --deny-self-hosted-runners 2>&1); then
+    --source-digest "$2" --deny-self-hosted-runners 2>&1) || rc=$?
+  if ((rc == 124)); then
+    echo "'gh attestation verify' of $archive got no answer within 60 seconds" >&2
+    exit 1
+  elif ((rc != 0)); then
     echo "'gh attestation verify' finds no attestation of release-please.yml of $repo on main at $2 for $archive:" >&2
     printf '  %s\n' "${out//$'\n'/$'\n  '}" >&2
     exit 1
@@ -348,11 +395,15 @@ if [[ "${1:-}" == check-pins ]]; then
   cd "$root"
   use_re='^[0-9]+:[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]+([^[:space:]]+)'
   release_re='#[[:space:]]*(v[0-9]+[.][0-9]+[.][0-9]+)'
+  # The reads of the base branch fetch what the checkout lacks, and git ends one that stalls for a minute
+  export GIT_HTTP_LOW_SPEED_LIMIT=102400 GIT_HTTP_LOW_SPEED_TIME=60
   # The merge commit of a pull request has the base branch as its first parent, which a checkout
   # of one commit leaves out and GitHub serves by the SHA of the merge commit
   base=""
   if [[ "${GITHUB_EVENT_NAME:-}" == pull_request* ]] && ! base=$(git rev-parse --verify -q 'HEAD^1^{commit}' 2>/dev/null); then
-    git fetch -q --no-tags --depth=2 origin "$(git rev-parse HEAD)" 2>/dev/null || true
+    if merge=$(git rev-parse HEAD); then
+      git fetch -q --no-tags --depth=2 origin "$merge" 2>/dev/null || true
+    fi
     if ! base=$(git rev-parse --verify -q 'HEAD^1^{commit}' 2>/dev/null); then
       echo "The checkout holds no parent of the merge commit, and git could not fetch it, so 'check-pins' cannot compare the pins with the base branch; add 'fetch-depth: 2' to the checkout of the job 'pins'" >&2
       exit 1
@@ -368,8 +419,14 @@ if [[ "${1:-}" == check-pins ]]; then
     # The newest release that the base branch pins in this file
     base_release=""
     if [[ -n "$base" ]]; then
-      base_release=$(git show "$base:$file" 2>/dev/null |
-        grep -oiE "^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]+${repo}[^@[:space:]]*@[0-9a-f]{40}[[:space:]]+${release_re}" |
+      # git fetches a file that the filter of a partial clone left out when it reads the file
+      base_text=""
+      if ! base_entry=$(git ls-tree --full-tree "$base" -- "$file") ||
+        { [[ -n "$base_entry" ]] && ! base_text=$(git show "$base:$file"); }; then
+        echo "git could not read '$file' of the base branch, so 'check-pins' cannot compare its pins" >&2
+        exit 1
+      fi
+      base_release=$(grep -oiE "^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]+${repo}[^@[:space:]]*@[0-9a-f]{40}[[:space:]]+${release_re}" <<<"$base_text" |
         grep -oE 'v[0-9]+[.][0-9]+[.][0-9]+$' | sort -V | tail -n 1) || base_release=""
     fi
     check_shape "$file"
@@ -548,8 +605,16 @@ if [[ ! -d "$copy" ]]; then
   check_cache_dirs
   tmp="$(mktemp -d "$copy.XXXXXX")"
   trap 'rm -rf "$tmp"' EXIT
-  cache_git -C "$tmp" init -q
-  cache_git -C "$tmp" fetch -q --depth 1 "https://github.com/$repo" "$sha"
+  cache_git -C "$tmp" init -q --object-format=sha1
+  https_remote
+  rc=0
+  GIT_TERMINAL_PROMPT=0 GIT_ASKPASS='' \
+    cache_git --timed -C "$tmp" "${https_options[@]}" fetch -q --depth 1 "$remote" "$sha" || rc=$?
+  if ((rc == 124)); then
+    echo "Could not fetch the pinned commit $sha of $repo within 60 seconds" >&2
+    exit 1
+  fi
+  ((rc == 0)) || exit "$rc"
   cache_git -C "$tmp" -c core.autocrlf=false -c core.eol=lf checkout -q FETCH_HEAD
   chmod -R go-w "$tmp"
   # Runs that started at the same time can make the copy first, and so can other accounts
